@@ -57,6 +57,12 @@
   .menu.open .list{display:block}
   .menu .list button{display:block;width:100%;text-align:start;border:0;background:transparent;padding:9px 10px;border-radius:8px}
   .menu .list button:hover{background:var(--panel3)}
+  .qseg{padding:8px 10px 10px;border-bottom:1px solid var(--line);margin-bottom:4px;display:grid;gap:6px}
+  .qseg>small{color:var(--muted);font-size:12px}
+  .qseg .qopts{display:flex;background:var(--panel3, #17263f);border-radius:9px;padding:2px;gap:2px}
+  .qseg .qopts span{flex:1;text-align:center;padding:6px 4px;border-radius:7px;cursor:pointer;font-size:12.5px;color:var(--muted);user-select:none}
+  .qseg .qopts span.on{background:var(--accent, #F0353F);color:#fff;font-weight:700}
+  .qseg #qHint{line-height:1.45}
   .menu .list small{display:block;color:var(--muted);font-size:11px;margin-top:2px}
   .menu .list .note{padding:6px 10px 8px;color:var(--muted);font-size:11.5px;border-bottom:1px solid var(--line);margin-bottom:4px}
 
@@ -189,6 +195,7 @@
       <button class="btn primary" data-i18n="exportMenu"></button>
       <div class="list">
         <div class="note" id="exportNote"></div>
+        <div class="qseg" id="qSeg"><small id="qLabel"></small><div class="qopts"><span data-q="high" role="button" tabindex="0"></span><span data-q="balanced" role="button" tabindex="0"></span><span data-q="small" role="button" tabindex="0"></span></div><small id="qHint"></small></div>
         <button data-act="mp4"><span data-i18n="expMp4"></span><small id="mp4Hint"></small></button>
         <button data-act="webm"><span data-i18n="expWebm"></span><small id="videoHint"></small></button>
         <button data-act="seq"><span data-i18n="expSeq"></span><small data-i18n="expSeqHint"></small></button>
@@ -1374,13 +1381,34 @@ window.KATHAB_SAMPLE_BG='data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBD
     return new Blob(parts, { type: opts.mov ? 'video/quicktime' : 'video/mp4' });
   }
 
+  // ------------------------------------------------------------------ export quality
+  // The three levels reuse the numbers of HandBrake's built-in presets (HandBrake/preset/preset_builtin.json;
+  // only the settings are borrowed, none of HandBrake's code):
+  //   high     ← "Fast 1080p30"       average 6000 kb/s at 1920×1080×30, AAC 160 kb/s
+  //   balanced ← "Very Fast 1080p30"  average 4000 kb/s, AAC 160 kb/s            (the default)
+  //   small    ← "Social 25 MB"       the whole video in about 25 MB, never above "balanced"
+  // The rate scales with the picture (a 1080×1920 reel has the same pixel count as 1920×1080),
+  // and keyframes come every 5 s instead of 2 s, which saves a lot on mostly still graphics.
+  const PX_1080P30 = 1920 * 1080 * 30;
+  const QUALITY = { high: { kbps: 6000 }, balanced: { kbps: 4000 }, small: { kbps: 4000, budgetMB: 25 } };
+  function encodePlan(W, H, fps, frames, quality) {
+    const q = QUALITY[quality] || QUALITY.balanced, secs = Math.max(0.5, frames / fps), audio = 160000;
+    let video = q.kbps * 1000 * (W * H * fps) / PX_1080P30;
+    if (q.budgetMB) video = Math.min(video, Math.max(700e3, (q.budgetMB * 8e6 * 0.96 - audio * secs) / secs));
+    video = Math.round(video);
+    return { quality: QUALITY[quality] ? quality : 'balanced', video, audio, gop: Math.max(1, Math.round(fps * 5)), estMB: +(((video + audio) * secs) / 8e6).toFixed(1) };
+  }
+
   // ------------------------------------------------------------------ encoders
   const VIDEO_CODECS = ['avc1.640028', 'avc1.4d0028', 'avc1.42002a', 'avc1.640033', 'avc1.4d0033'];
   async function pickVideoCodec(width, height, fps, bitrate) {
     if (!global.VideoEncoder) return null;
     for (const codec of VIDEO_CODECS) {
-      const cfg = { codec, width, height, bitrate, framerate: fps, avc: { format: 'avc' }, latencyMode: 'quality' };
-      try { if ((await VideoEncoder.isConfigSupported(cfg)).supported) return cfg; } catch (e) {}
+      for (const mode of ['variable', null]) {             // variable bitrate where the browser takes the hint
+        const cfg = { codec, width, height, bitrate, framerate: fps, avc: { format: 'avc' }, latencyMode: 'quality' };
+        if (mode) cfg.bitrateMode = mode;
+        try { if ((await VideoEncoder.isConfigSupported(cfg)).supported) return cfg; } catch (e) {}
+      }
     }
     return null;
   }
@@ -1398,7 +1426,8 @@ window.KATHAB_SAMPLE_BG='data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBD
     const { canvas, render } = o;
     const fps = o.fps || 25, frames = o.frames;
     const W = canvas.width, H = canvas.height;
-    const vcfg = await pickVideoCodec(W, H, fps, o.bitrate || Math.round(W * H * fps * 0.3));
+    const plan = encodePlan(W, H, fps, frames, o.quality);
+    const vcfg = await pickVideoCodec(W, H, fps, o.bitrate || plan.video);
     if (!vcfg) throw new Error('This browser cannot encode H.264');
     const SR = 48000, CH = 2;
 
@@ -1412,7 +1441,7 @@ window.KATHAB_SAMPLE_BG='data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBD
         audioCodec = 'aac';
         let aErr = null;
         const ae = new AudioEncoder({ output: (c, m) => at.add(c, m, Math.round((c.duration || 1024 * 1e6 / SR) * SR / 1e6)), error: e => { aErr = e; } });
-        ae.configure({ codec: 'mp4a.40.2', sampleRate: SR, numberOfChannels: CH, bitrate: 192000 });
+        ae.configure({ codec: 'mp4a.40.2', sampleRate: SR, numberOfChannels: CH, bitrate: plan.audio });
         for (let s = 0; s < total; s += block) {
           const n = Math.min(block, total - s), data = new Float32Array(n * CH);
           for (let c = 0; c < CH; c++) if (s < chans[c].length) data.set(chans[c].subarray(s, Math.min(s + n, chans[c].length)), c * n);
@@ -1441,7 +1470,7 @@ window.KATHAB_SAMPLE_BG='data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBD
     let encErr = null;
     const ve = new VideoEncoder({ output: (c, m) => vt.add(c, m, vDur), error: e => { encErr = e; } });
     ve.configure(vcfg);
-    const keyEvery = Math.max(1, Math.round(fps * 2));
+    const keyEvery = plan.gop;
     const encodeFrame = async f => {
       if (encErr) throw encErr;
       render(f);
@@ -1466,7 +1495,7 @@ window.KATHAB_SAMPLE_BG='data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBD
 
     const tracks = at && at.samples.length ? [vt, at] : [vt];
     const blob = mux(tracks, { width: W, height: H, sampleRate: SR, channels: CH, mov });
-    return { blob, ext: mov ? 'mov' : 'mp4', audioCodec: tracks.length > 1 ? audioCodec : null };
+    return { blob, ext: mov ? 'mov' : 'mp4', audioCodec: tracks.length > 1 ? audioCodec : null, plan };
   }
 
   // Decode a media file's audio to a 48 kHz stereo AudioBuffer (null if it has none).
@@ -1707,7 +1736,7 @@ window.KATHAB_SAMPLE_BG='data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBD
     return src;
   }
 
-  global.KathabMP4 = { exportMp4, supported, aacSupported, decodeAudio, decodeAacTrack, probe, openFrameSource, _internal: { mux, Track } };
+  global.KathabMP4 = { encodePlan, exportMp4, supported, aacSupported, decodeAudio, decodeAacTrack, probe, openFrameSource, _internal: { mux, Track } };
 })(typeof window !== 'undefined' ? window : this);
 
 </script>
@@ -2599,6 +2628,7 @@ window.KATHAB_SAMPLE_BG='data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBD
 
   // ============================================================ language switch
   function applyLang(){
+    try { renderQ(); } catch (e) {}
     const html = document.documentElement;
     html.lang = lang; html.dir = lang === 'ar' ? 'rtl' : 'ltr';
     document.title = t('appName');
@@ -2663,6 +2693,29 @@ window.KATHAB_SAMPLE_BG='data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBD
     if (!was) { m.classList.add('open'); updateExportNote(); }
   });
   document.addEventListener('click', e => { if (!e.target.closest('.menu .list')) document.querySelectorAll('.menu').forEach(x => x.classList.remove('open')); });
+
+  // ================================================== export quality (levels after HandBrake's presets; see kathab-mp4.js)
+  const Q_KEY = 'studio-export-quality';
+  const QTXT = { ar: { label: 'جودة وحجم الفيديو', high: 'عالية', balanced: 'متوازنة', small: 'حجم صغير',
+      hint: { high: 'مثل إعداد HandBrake «Fast 1080p30» لأوضح صورة', balanced: 'مثل «Very Fast 1080p30»: جودة ممتازة بحجم أقل بكثير', small: 'مثل «Social 25 MB»: الفيديو كله في حدود 25 ميغابايت' }, est: n => `الحجم المتوقع: حتى ${n} ميغابايت تقريباً` },
+    en: { label: 'Video quality & size', high: 'High', balanced: 'Balanced', small: 'Small',
+      hint: { high: 'Like HandBrake’s “Fast 1080p30”, the sharpest picture', balanced: 'Like “Very Fast 1080p30”: excellent quality, far smaller', small: 'Like “Social 25 MB”: the whole video within about 25 MB' }, est: n => `Expected size: up to about ${n} MB` } };
+  const getQ = () => { try { const v = localStorage.getItem(Q_KEY); if (/^(high|balanced|small)$/.test(v)) return v; } catch (e) {} return 'balanced'; };
+  function renderQ(){
+    const T = QTXT[lang] || QTXT.ar, q = getQ(), box = document.getElementById('qSeg'); if (!box) return;
+    box.querySelector('#qLabel').textContent = T.label;
+    box.querySelectorAll('[data-q]').forEach(s => { s.textContent = T[s.dataset.q]; s.classList.toggle('on', s.dataset.q === q); });
+    let est = '';
+    try { const F = fps(), secs = tpl.params.duration / fps(); if (window.KathabMP4 && KathabMP4.encodePlan && secs > 0) est = ' · ' + T.est(KathabMP4.encodePlan(canvas.width, canvas.height, F, Math.round(secs * F), q).estMB); } catch (e) {}
+    box.querySelector('#qHint').textContent = T.hint[q] + est;
+  }
+  document.querySelectorAll('#qSeg [data-q]').forEach(s => {
+    const pick = e => { e.stopPropagation(); try { localStorage.setItem(Q_KEY, s.dataset.q); } catch (er) {} renderQ(); };
+    s.addEventListener('click', pick); s.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(e); } });
+  });
+  document.getElementById('qSeg').addEventListener('click', e => e.stopPropagation());
+  document.querySelectorAll('.menu > .btn').forEach(b => b.addEventListener('pointerdown', () => { try { renderQ(); } catch (e) {} }));
+  renderQ();
   document.querySelectorAll('.menu .list button').forEach(b => b.onclick = () => {
     document.querySelectorAll('.menu').forEach(x => x.classList.remove('open'));
     actions[b.dataset.act]();
@@ -2766,7 +2819,7 @@ window.KATHAB_SAMPLE_BG='data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBD
       if (hasExportAudio()) { toast(t('tMixing'), 0, 0); mix = await buildMix(D, F); }
       const t0 = performance.now();
       const res = await KathabMP4.exportMp4({
-        canvas, fps: F, frames: D,
+        canvas, fps: F, frames: D, quality: getQ(),
         render: f => tpl.render(f, { background: paint }),
         driver: useBg && bg.kind === 'video' ? await footageDriver(D) : null,
         audio: mix,
@@ -2801,7 +2854,7 @@ window.KATHAB_SAMPLE_BG='data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBD
         a.foot.gain.value = footOn ? tpl.params.footageVolume : 0;
         a.rec.stream.getAudioTracks().forEach(x => stream.addTrack(x));
       }
-      const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 20e6 });
+      const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: (window.KathabMP4 && KathabMP4.encodePlan) ? KathabMP4.encodePlan(canvas.width, canvas.height, fps(), tpl.params.duration, getQ()).video : 8e6 });
       const chunks = []; rec.ondataavailable = e => e.data.size && chunks.push(e.data);
       const done = new Promise(r => rec.onstop = r);
       if (footOn) { video.loop = false; await seekVideo(0); }

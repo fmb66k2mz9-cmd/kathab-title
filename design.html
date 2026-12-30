@@ -357,6 +357,7 @@
   const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
   const lerp = (a, b, t) => a + (b - a) * t;
   const easeOut = t => 1 - Math.pow(1 - t, 3);
+  const easeIn = t => t * t * t;
   const easeInOut = t => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
   const easeBack = t => { const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2); };
   const prog = (t, s, d) => clamp((t - s) / Math.max(1e-4, d), 0, 1);
@@ -422,7 +423,9 @@
     postName: '', postHandle: '', postText: '', postDate: '', postLikes: '', postReposts: '', postReplies: '', postViews: '',
     postVerified: false, postAvatar: '',
     // news video (videoKind 'news'): footage, a title tag, dated captions, then the outro
-    videoKind: 'factcheck',                // factcheck | news
+    videoKind: 'multi',                    // multi (default) | factcheck | news | clip
+    posts: [], truthPost: null, postVideo: 'play', mediaAudio: 'off', mediaAudioSecs: 4, truthLinks: '', misleadLinks: '', claimsLayout: 'grid', postDur: 3.6, mqDur: 0, mvDur: 0, mtDur: 0, mcDur: 0, multiTag: 'تحقّق دحض', verdictLabel: 'التصنيف', misleadLabel: 'التضليل',
+    clipDur: 0, clipStampAt: 2.4,
     newsTitle: '', newsCaptions: '', newsDate: '', newsSource: '', newsDur: 0, newsUrl: '',
     claimQrTag: 'منشور الإدعاء',          // label of the post link's QR before the stamp; after it: «منشور» + the verdict
     postBoxTag: 'الإدعاء',
@@ -568,7 +571,7 @@
     opts = opts || {};
     const ctx = canvas.getContext('2d');
     let params = Object.assign({}, BASE, opts.params || {});
-    const media = { claim: null, truth: null, mislead: null, shot: null, cover: null };     // { el, kind: 'image'|'video', duration }
+    const media = { claim: null, truth: null, mislead: null, shot: null, cover: null, post0: null, post1: null, post2: null, post3: null };     // { el, kind: 'image'|'video', duration }
     const mediaOverride = {};                                     // export: slot → canvas of the exact frame
     let frame = 0, playing = false, raf = 0, lastTs = 0;
     const listeners = {};
@@ -613,6 +616,17 @@
       let t = 0;
       const push = (id, d) => { list.push({ id, start: t, dur: d, end: t + d }); t += d; };
       if (p.showIntro) push('intro', p.introDur);
+      if (p.videoKind === 'multi') {
+        postsList().forEach(po => { if (po.avatar) dataImg(po.avatar); });     // start loading the avatars early
+        push('mq', multiDur('mq')); push('mv', multiDur('mv')); push('mt', multiDur('mt')); push('mc', multiDur('mc'));
+        if (p.showOutro) push('outro', p.outroDur);
+        return { scenes: list, seconds: t, frames: Math.max(1, Math.round(t * fpsN())) };
+      }
+      if (p.videoKind === 'clip') {
+        push('clip', clipDur());
+        if (p.showOutro) push('outro', p.outroDur);
+        return { scenes: list, seconds: t, frames: Math.max(1, Math.round(t * fpsN())) };
+      }
       if (p.videoKind === 'news') {
         push('news', newsDur());
         if (p.showOutro) push('outro', p.outroDur);
@@ -654,7 +668,7 @@
       return truthMediaSlot() ? 'media' : 'none';
     }
     function sceneSlot(id) {
-      if (id === 'claim' || id === 'news') return media.claim ? 'claim' : null;
+      if (id === 'claim' || id === 'news' || id === 'clip') return media.claim ? 'claim' : null;
       if (id === 'mislead') return misleadSlot();
       if (id === 'truth') { const m = truthMode(); return m === 'article' ? (media.truth ? 'truth' : null) : m === 'media' ? truthMediaSlot() : null; }
       return null;
@@ -666,6 +680,18 @@
         const a = sc.start;
         if (i > 0) add(a, 'whoosh');
         if (sc.id === 'intro') add(a + 0.05, 'reveal');
+        else if (sc.id === 'mq') { add(a + 0.1, 'blip'); add(a + 0.4, 'scan'); [0, 1, 2].forEach(k => add(a + 0.5 + k * 0.14, 'tick')); }
+        else if (sc.id === 'mv') { add(a - 0.45, 'riser'); add(a + 0.24, 'stamp'); }
+        else if (sc.id === 'mt') { add(a + 0.2, 'blip'); add(a + 0.35, 'scan'); add(a + 0.9, 'tick'); if (truthLinks().length) add(a + 1.45, 'beeps'); }
+        else if (sc.id === 'mc') {
+          const n = postsList().length; add(a + 0.2, 'blip');
+          if (p.claimsLayout === 'sequence') for (let i = 0; i < n; i++) { const b = a + 1.2 + i * (+p.postDur || 3.6); if (i) add(b, 'whoosh'); add(b + 0.95, 'stamp'); }
+          else for (let i = 0; i < n; i++) { add(a + 0.5 + i * 0.3, 'tick'); add(a + 1.45 + i * 0.3, 'stamp'); }
+        }
+        else if (sc.id === 'clip') {
+          add(a + 0.15, 'blip'); add(a + 0.5, 'scan'); add(a + 0.95, 'tick'); add(a + 1.15, 'tick');
+          const st = a + Math.max(0.6, +p.clipStampAt || 2.4); add(st - 0.6, 'riser'); add(st + 0.12, 'stamp'); if (p.misleadUrl) add(st + 0.32, 'beeps');
+        }
         else if (sc.id === 'news') {
           if (String(p.newsTitle || '').trim()) { add(a + 0.15, 'whoosh'); add(a + 0.5, 'blip'); }
           newsSchedule(sc.dur).forEach(c => add(a + c.start + 0.05, 'tick'));
@@ -691,6 +717,15 @@
       const t = f / fpsN(), tl = timeline(), out = [];
       tl.scenes.forEach(s => {
         if (t < s.start - 0.4 || t > s.end + 0.4) return;
+        if (s.id === 'mq' || s.id === 'mv') { const b = media.post0 ? 'post0:bg' : null; if (b) out.push({ slot: b, scene: s.id, local: Math.max(0, t - (tl.scenes.find(x => x.id === 'mq') || s).start) }); return; }
+        if (s.id === 'mt') { if (truthPostOn() && media.truth) out.push({ slot: 'truth', scene: s.id, local: params.postVideo === 'pause' ? 0.5 : Math.max(0, t - s.start - 0.8) }); return; }
+        if (s.id === 'mc') {
+          const n = postsList().length, lt = Math.max(0, t - s.start);
+          const still = params.postVideo === 'pause' ? 0.5 : null;
+          if (params.claimsLayout === 'sequence') { const q = seqIndex(lt); if (media['post' + q.k]) out.push({ slot: 'post' + q.k, scene: s.id, local: still != null ? still : Math.max(0, q.local) }); }
+          else for (let i = 0; i < n; i++) if (media['post' + i]) out.push({ slot: 'post' + i, scene: s.id, local: still != null ? still : Math.max(0, lt - 0.5 - i * 0.3) });
+          return;
+        }
         const slot = sceneSlot(s.id);
         if (slot) out.push({ slot, scene: s.id, local: Math.max(0, t - s.start) });
       });
@@ -760,7 +795,7 @@
       // RTL order: first scene on the right
       scenes.forEach((s, i) => {
         const x = W - pad - (i + 1) * w - i * gap;
-        const color = s.id === 'claim' ? COLORS.claim : s.id === 'truth' ? COLORS.truth : s.id === 'mislead' ? vd().color : params.accent;
+        const color = s.id === 'claim' ? COLORS.claim : (s.id === 'truth' || s.id === 'clip') ? COLORS.truth : s.id === 'mislead' ? vd().color : params.accent;
         ctx.fillStyle = 'rgba(255,255,255,0.14)'; roundRect(ctx, x, y, w, h, h / 2); ctx.fill();
         const pr = prog(t, s.start, s.dur);
         if (pr > 0) { ctx.fillStyle = color; roundRect(ctx, x + w * (1 - pr), y, w * pr, h, h / 2); ctx.fill(); }
@@ -1082,6 +1117,262 @@
       ctx.fillRect(x - s * 0.26, y - s * 0.56, s * 0.1, s * 0.22); ctx.fillRect(x + s * 0.16, y - s * 0.56, s * 0.1, s * 0.22); ctx.restore();
     }
     // news video: the footage full screen, a red title tag, then dated captions
+    // ---------------- clip + truth (videoKind 'clip'): the circulating clip plays whole in a card, the verdict stamp
+    // lands on it then settles as a badge on its corner, and the truth is written in a box under it
+    function clipDur() {
+      const p = params;
+      if (p.clipDur > 0) return p.clipDur;
+      const el = media.claim && media.claim.el, d = media.claim && media.claim.kind === 'video' && el && isFinite(el.duration) ? el.duration : 0;
+      return Math.max(6, d || 0, 3 + words(p.truthText) * 0.35);
+    }
+    function clipLayout() {
+      const { W, H, u, pad, wide } = L(), el = media.claim && mediaFor('claim') && mediaFor('claim').el;
+      let ar = 16 / 9;
+      if (el) { const iw = el.videoWidth || el.naturalWidth || el.displayWidth || el.width, ih = el.videoHeight || el.naturalHeight || el.displayHeight || el.height; if (iw && ih) ar = clamp(iw / ih, 0.56, 1.9); }
+      if (wide) {
+        const maxW = W * 0.5, maxH = H * 0.62; let w = maxW, h = w / ar; if (h > maxH) { h = maxH; w = h * ar; }
+        const card = { x: pad + 10 * u + (maxW - w) / 2, y: 200 * u + (maxH - h) / 2, w, h };
+        const bx = pad + maxW + 70 * u, box = { x: bx, y: 200 * u, w: W - pad - bx, h: H * 0.5 };
+        return { card, box, qr: { xRight: W - pad, y: box.y + box.h + 50 * u, S: 140 * u, maxW: box.w } };
+      }
+      const maxW = W - pad * 2 - 20 * u, maxH = H * 0.4; let w = maxW, h = w / ar; if (h > maxH) { h = maxH; w = h * ar; }
+      const qS = 150 * u, qY = H - pad * 1.9 - qS, top = 230 * u, gap = 70 * u, room = qY - 60 * u - top;
+      // the card and the truth box are centred together in the room above the QR
+      const bw = W - pad * 2, boxH = Math.min(room - h - gap, truthBoxHeight(bw, room - h - gap));
+      const y0 = top + Math.max(0, (room - h - gap - boxH) / 2);
+      const card = { x: (W - w) / 2, y: y0, w, h };
+      return { card, box: { x: pad, y: y0 + h + gap, w: bw, h: room - h - gap - (y0 - top) }, qr: { xRight: W - pad, y: qY, S: qS, maxW: W - pad * 2 } };
+    }
+    function truthBoxMetrics(bw, maxH) {
+      const { u, wide } = L(), inner = 34 * u, chipH = 62 * u, head = inner + chipH + 30 * u;
+      const fr = fit(ctx, params.truthText, BRAND.body, (wide ? 46 : 56) * params.textScale * u, 28 * u, bw - inner * 2 - 10 * u, maxH - head - inner, 1.5);
+      return { inner, chipH, head, fr, h: head + fr.lines.length * fr.size * 1.5 + inner };
+    }
+    function truthBoxHeight(bw, maxH) { return truthBoxMetrics(bw, maxH).h; }
+    function verdictBadge(cx, cy, sc, a) {       // the stamp drawn at any size (sc = 1 is the full stamp)
+      const { u } = L(), v = vd();
+      ctx.save(); ctx.translate(cx, cy); ctx.rotate(-0.05 * Math.min(1, sc * 1.4)); ctx.scale(sc, sc); ctx.globalAlpha *= a;
+      ctx.font = `700 ${78 * u}px ${BRAND.head}`; ctx.direction = 'rtl';
+      const tw = ctx.measureText(v.ar).width, iconS = 62 * u, w = tw + iconS + 96 * u, h = 132 * u;
+      ctx.shadowColor = 'rgba(0,0,0,0.5)'; ctx.shadowBlur = 30 * u; ctx.shadowOffsetY = 10 * u;
+      ctx.fillStyle = v.color; roundRect(ctx, -w / 2, -h / 2, w, h, 18 * u); ctx.fill(); ctx.shadowColor = 'transparent';
+      ctx.strokeStyle = 'rgba(255,255,255,0.9)'; ctx.lineWidth = 4 * u; roundRect(ctx, -w / 2 + 10 * u, -h / 2 + 10 * u, w - 20 * u, h - 20 * u, 12 * u); ctx.stroke();
+      ctx.fillStyle = '#FFFFFF'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle'; ctx.fillText(v.ar, w / 2 - 36 * u, 6 * u);
+      icon(ctx, v.icon, -w / 2 + 36 * u + iconS / 2, 0, iconS, '#FFFFFF', 9 * u);
+      ctx.restore();
+      return { w, h };
+    }
+    function drawClip(s, t) {
+      const { W, H, u, pad, wide } = L(), p = params, v = vd(), lt = t - s.start;
+      const { card: r, box, qr } = clipLayout();
+      const st = Math.max(0.6, +p.clipStampAt || 2.4), settle = st + 1.5;
+      const stamped = lt >= st;
+      drawCard(media.claim ? 'claim' : null, r, stamped ? v.color : COLORS.claim, 0.1, lt, p.claimTag);
+      // the stamp: lands big on the card, then shrinks to a badge on the card's top-left corner so the clip stays visible
+      const pIn = prog(lt, st, 0.45);
+      if (pIn > 0) {
+        const k = easeInOut(prog(lt, settle, 0.6));
+        const tint = 0.16 * Math.min(1, pIn * 2) * (1 - k);
+        if (tint > 0) { ctx.save(); roundRect(ctx, r.x, r.y, r.w, r.h, 14 * u); ctx.clip(); ctx.fillStyle = rgba(v.color, tint); ctx.fillRect(r.x, r.y, r.w, r.h); ctx.restore(); }
+        const rp = prog(lt, st + 0.12, 0.6);
+        if (rp > 0 && rp < 1) { ctx.save(); ctx.strokeStyle = rgba(v.color, 0.7 * (1 - rp)); ctx.lineWidth = 4 * u; const rr = (120 + 260 * easeOut(rp)) * u; ctx.beginPath(); ctx.arc(r.x + r.w / 2, r.y + r.h / 2, rr, 0, 7); ctx.stroke(); ctx.restore(); }
+        const small = 0.42, big = lerp(1.9, 1, easeBack(pIn)), sc = lerp(big, small, k);
+        ctx.save(); ctx.font = `700 ${78 * u}px ${BRAND.head}`; const bw = (ctx.measureText(v.ar).width + 158 * u) * small, bh = 132 * u * small; ctx.restore();
+        const cx = lerp(r.x + r.w / 2, r.x + 18 * u + bw / 2, k), cy = lerp(r.y + r.h / 2, r.y + 18 * u + bh / 2, k);
+        verdictBadge(cx, cy, sc, Math.min(1, pIn * 3));
+      }
+      // the truth box
+      const bIn = easeOut(prog(lt, 0.7, 0.5));
+      if (bIn > 0) {
+        ctx.save(); ctx.globalAlpha *= bIn; ctx.translate(0, (1 - bIn) * 30 * u);
+        const M = truthBoxMetrics(box.w, box.h), inner = M.inner, top = box.y + inner, txtY = box.y + M.head, ph = Math.min(box.h, M.h);
+        ctx.save(); ctx.shadowColor = 'rgba(0,0,0,0.45)'; ctx.shadowBlur = 30 * u; ctx.shadowOffsetY = 12 * u;
+        ctx.fillStyle = 'rgba(11,26,46,0.92)'; roundRect(ctx, box.x, box.y, box.w, ph, 16 * u); ctx.fill(); ctx.restore();
+        ctx.strokeStyle = rgba(COLORS.truth, 0.4); ctx.lineWidth = 2 * u; roundRect(ctx, box.x, box.y, box.w, ph, 16 * u); ctx.stroke();
+        ctx.fillStyle = COLORS.truth; ctx.fillRect(box.x + box.w - 6 * u, box.y + 22 * u, 6 * u, ph - 44 * u);
+        brackets(ctx, box.x - 12 * u, box.y - 12 * u, box.w + 24 * u, ph + 24 * u, 40 * u, 4 * u, COLORS.truth, prog(lt, 0.9, 0.6));
+        chip(p.truthLabel || 'الحقيقة', 'check', COLORS.truth, box.x + box.w - inner, top, easeOut(prog(lt, 0.9, 0.4)));
+        ctx.restore();
+        paragraph(p.truthText, BRAND.body, wide ? 46 : 56, 28, box.x + box.w - inner - 10 * u, txtY + (1 - bIn) * 30 * u, box.w - inner * 2 - 10 * u, box.h - M.head - inner, BRAND.text, 1.1, lt, 1.5);
+      }
+      // the post link as a QR: «منشور الإدعاء», then «منشور» + the verdict when the stamp lands
+      if (String(p.misleadUrl || '').trim())
+        qrBlock(p.misleadUrl, qr.xRight, qr.y, qr.S, COLORS.claim, p.claimQrTag || 'منشور الإدعاء', easeOut(prog(lt, 1.4, 0.45)), qr.maxW,
+          { k: prog(lt, st + 0.2, 0.5), label: String(p.misleadTag || '').trim() && p.misleadTag !== 'منشور مضلل' ? p.misleadTag : 'منشور ' + v.ar, color: v.color });
+    }
+    // ---------------- multi (videoKind 'multi', the default): question → verdict stamp → truth with its sources →
+    // the misleading posts (1–4), either together in one frame or one after another
+    function postsList() { return (Array.isArray(params.posts) ? params.posts : []).filter(x => x && (x.url || x.name || x.text)).slice(0, 4); }
+    function truthLinks() { return String(params.truthLinks || params.truthUrl || '').split(/[\s,]+/).map(s => s.trim()).filter(s => /^https?:\/\//i.test(s)).slice(0, 4); }
+    function postLinks() { const a = postsList().map(x => x.url).filter(Boolean); return a.length ? a : String(params.misleadLinks || '').split(/[\s,]+/).filter(s => /^https?:\/\//i.test(s)).slice(0, 4); }
+    function multiDur(id) {
+      const p = params, n = Math.max(1, postsList().length);
+      if (id === 'mq') return p.mqDur > 0 ? p.mqDur : clamp(2.4 + words(p.caseTitle) * 0.2, 3.2, 6.5);
+      if (id === 'mv') return p.mvDur > 0 ? p.mvDur : 2.3;
+      if (id === 'mt') return p.mtDur > 0 ? p.mtDur : clamp(3.2 + words(p.truthText) * 0.27, 6.5, 13);
+      if (id === 'mc') return p.claimsLayout === 'sequence' ? 1.6 + n * (+p.postDur || 3.6) : (p.mcDur > 0 ? p.mcDur : clamp(4.2 + words(p.misleadText) * 0.2 + n * 0.5, 7, 13));
+      return 3;
+    }
+    const truthPostOn = () => !!(params.truthPost && (params.truthPost.name || params.truthPost.text || params.truthPost.url));
+    // which clips are heard, when, and from which point of the clip (the editor mixes exactly this)
+    function audioPlan() {
+      const p = params, out = [], mode = p.mediaAudio || 'off';
+      if (p.videoKind !== 'multi' || mode === 'off' || p.postVideo === 'pause') return { segs: [], duck: [] };
+      const tl = timeline();
+      const add = (slot, a, b) => {
+        const m = media[slot]; if (!m || m.kind !== 'video') return;
+        const md = m.el && isFinite(m.el.duration) ? m.el.duration : 1e9;
+        let end = Math.min(b, a + md);
+        if (mode === 'intro') end = Math.min(end, a + clamp(+p.mediaAudioSecs || 4, 1, 10));
+        if (end - a > 0.3) out.push({ slot, start: a, end, local: 0, fade: mode === 'intro' ? 0.7 : 0.3 });
+      };
+      tl.scenes.forEach(s => {
+        if (s.id === 'mt' && truthPostOn()) add('truth', s.start + 0.8, s.end);
+        if (s.id === 'mc') {
+          const n = postsList().length;
+          if (p.claimsLayout === 'sequence') { const d = +p.postDur || 3.6; for (let i = 0; i < n; i++) { const b = s.start + 1.2 + i * d; add('post' + i, b, Math.min(s.end, b + d)); } }
+          else { const i = [0, 1, 2, 3].find(k => k < n && media['post' + k] && media['post' + k].kind === 'video'); if (i != null) add('post' + i, s.start + 0.5 + i * 0.3, s.end); }
+        }
+      });
+      return { segs: out, duck: out.map(x => [x.start, x.end]) };
+    }
+    function seqIndex(lt) { const d = +params.postDur || 3.6, n = Math.max(1, postsList().length); const k = clamp(Math.floor((lt - 1.2) / d), 0, n - 1); return { k, local: lt - 1.2 - k * d, d }; }
+    // draw post i through the single-post card renderer (it reads params.post*)
+    function withPost(po, fn) {
+      const p = params, keep = {}, map = { postName: 'name', postHandle: 'handle', postText: 'text', postDate: 'date', postLikes: 'likes', postReposts: 'reposts', postReplies: 'replies', postViews: 'views', postVerified: 'verified', postAvatar: 'avatar' };
+      Object.keys(map).forEach(k => { keep[k] = p[k]; p[k] = po[map[k]] != null ? po[map[k]] : (k === 'postVerified' ? false : ''); });
+      const keepPlat = p.postPlatform; p.postPlatform = po.platform === 'facebook' ? 'facebook' : 'x';
+      try { return fn(); } finally { Object.assign(p, keep); p.postPlatform = keepPlat; }
+    }
+    function multiBg(lt, dim) {
+      const { W, H } = L(), m = mediaFor('post0') || mediaFor('claim');
+      if (!m) return;
+      ctx.save(); ctx.globalAlpha *= 0.55; const z = 1.06 + 0.04 * Math.min(1, lt / 6);
+      ctx.translate(W / 2, H / 2); ctx.scale(z, z); ctx.translate(-W / 2, -H / 2);
+      ctx.filter = 'blur(' + Math.round(18 * L().u) + 'px) saturate(0.7)'; drawCover(ctx, m.el, -40, -40, W + 80, H + 80, 'cover'); ctx.filter = 'none';
+      ctx.restore();
+      const g = ctx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, rgba(COLORS.ink, 0.72 + dim)); g.addColorStop(0.5, rgba(COLORS.ink, 0.55 + dim)); g.addColorStop(1, rgba(COLORS.ink, 0.85 + dim * 0.5));
+      ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    }
+    function questionBlock(lt, a, scale) {
+      const { W, H, u, wide } = L(), p = params, cx = W / 2;
+      const fr = fit(ctx, p.caseTitle, BRAND.head, (wide ? 66 : 76) * u * p.textScale, 38 * u, W * (wide ? 0.7 : 0.84), H * (wide ? 0.5 : 0.36), 1.42);
+      const hT = fr.lines.length * fr.size * 1.42, y0 = H * 0.47 - hT / 2;
+      ctx.save(); ctx.globalAlpha *= a; ctx.translate(cx, H * 0.47); ctx.scale(scale, scale); ctx.translate(-cx, -H * 0.47);
+      const ca = easeOut(prog(lt, 0.1, 0.4));
+      if (ca > 0) { ctx.save(); ctx.font = `700 ${34 * u}px ${BRAND.head}`; const tw = ctx.measureText(p.multiTag || 'تحقّق دحض').width + 88 * u; ctx.restore(); chip(p.multiTag || 'تحقّق دحض', 'scan', p.accent, cx + tw / 2, y0 - 120 * u, ca); }
+      ctx.font = `700 ${fr.size}px ${BRAND.head}`; ctx.direction = 'rtl'; ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.fillStyle = '#FFFFFF';
+      ctx.shadowColor = 'rgba(0,0,0,0.6)'; ctx.shadowBlur = 24 * u;
+      fr.lines.forEach((ln, i) => { const q = easeOut(prog(lt, 0.35 + i * 0.14, 0.5)); if (q <= 0) return; ctx.save(); ctx.globalAlpha *= q; ctx.fillText(ln, cx, y0 + i * fr.size * 1.42 + (1 - q) * 22 * u); ctx.restore(); });
+      ctx.shadowColor = 'transparent';
+      const lp = easeInOut(prog(lt, 0.6, 0.8)); if (lp > 0) { ctx.fillStyle = p.accent; ctx.fillRect(cx - 90 * u * lp, y0 + hT + 34 * u, 180 * u * lp, 5 * u); }
+      ctx.restore();
+      return { y0, hT };
+    }
+    function drawMQ(s, t) { const lt = t - s.start; multiBg(lt, 0); questionBlock(lt, 1, 1); }
+    function drawMV(s, t) {
+      const { W, H, u } = L(), lt = t - s.start, v = vd(), qd = multiDur('mq');
+      multiBg(qd + lt, 0.12);
+      const dimQ = easeOut(prog(lt, 0.05, 0.35));
+      const q = questionBlock(qd + lt, 1 - 0.78 * dimQ, 1 - 0.05 * dimQ);
+      const pIn = prog(lt, 0.12, 0.45);
+      if (pIn > 0) {
+        const rp = prog(lt, 0.22, 0.7); if (rp < 1) { ctx.save(); ctx.strokeStyle = rgba(v.color, 0.75 * (1 - rp)); ctx.lineWidth = 5 * u; ctx.beginPath(); ctx.arc(W / 2, H * 0.47, (160 + 420 * easeOut(rp)) * u, 0, 7); ctx.stroke(); ctx.restore(); }
+        ctx.save(); ctx.fillStyle = rgba(v.color, 0.12 * Math.min(1, pIn * 2) * (1 - prog(lt, 0.6, 0.8))); ctx.fillRect(0, 0, W, H); ctx.restore();
+        verdictBadge(W / 2, H * 0.47, lerp(2.4, 1.3, easeBack(pIn)), Math.min(1, pIn * 3));
+        const la = easeOut(prog(lt, 0.75, 0.4));
+        if (la > 0) { ctx.save(); ctx.globalAlpha *= la; ctx.font = `700 ${32 * u}px ${BRAND.body}`; ctx.direction = 'rtl'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = BRAND.muted; ctx.fillText(params.verdictLabel || 'التصنيف', W / 2, H * 0.47 - 125 * u); ctx.restore(); }
+      }
+    }
+    function drawMT(s, t) {
+      const { W, H, u, pad, wide } = L(), p = params, lt = t - s.start, links = truthLinks();
+      const xR = W - pad, maxW = wide ? W * 0.46 : W - pad * 2, top = 210 * u;
+      chip(p.truthLabel || 'الحقيقة', 'check', COLORS.truth, xR, top, easeOut(prog(lt, 0.1, 0.4)));
+      const th = paragraph(p.truthText, BRAND.body, wide ? 44 : 50, 28, xR, top + 92 * u, maxW, wide ? H * 0.45 : H * 0.27, BRAND.text, 0.35, lt, 1.5);
+      // the source page (screenshot), framed in green
+      const shot = mediaFor('shot');
+      const qS = (links.length > 2 ? 132 : 150) * u, qY = H - pad * 1.7 - qS - 46 * u;
+      const box = wide ? { x: pad, y: top, w: W * 0.4, h: H - top - pad * 1.6 } : { x: pad + 30 * u, y: top + 92 * u + th + 50 * u, w: W - pad * 2 - 60 * u, h: qY - 60 * u - (top + 92 * u + th + 50 * u) };
+      const sa = easeOut(prog(lt, 0.8, 0.5));
+      if (truthPostOn() && box.h > 120 * u && sa > 0) {
+        const m = mediaFor('truth');
+        ctx.save(); ctx.globalAlpha *= sa; ctx.translate(0, (1 - sa) * 30 * u);
+        const res = withPost(p.truthPost, () => postCard(box, m && m.el, true));
+        brackets(ctx, res.r.x - 14 * u, res.r.y - 14 * u, res.r.w + 28 * u, res.r.h + 28 * u, 50 * u, 5 * u, COLORS.truth, prog(lt, 1.0, 0.6));
+        ctx.restore();
+      } else if (shot && box.h > 120 * u && sa > 0) {
+        const el = shot.el, iw = el.naturalWidth || el.width, ih = el.naturalHeight || el.height, w = Math.min(box.w, box.h * 0.92 * (iw / Math.max(1, ih)) * 1.6), r = { x: box.x + (box.w - w) / 2, y: box.y, w, h: box.h };
+        ctx.save(); ctx.globalAlpha *= sa; ctx.translate(0, (1 - sa) * 30 * u);
+        ctx.save(); ctx.shadowColor = 'rgba(0,0,0,0.5)'; ctx.shadowBlur = 30 * u; roundRect(ctx, r.x, r.y, r.w, r.h, 16 * u); ctx.fillStyle = '#FFFFFF'; ctx.fill(); ctx.restore();
+        ctx.save(); roundRect(ctx, r.x, r.y, r.w, r.h, 16 * u); ctx.clip();
+        const sc = r.w / iw, dh = ih * sc, scroll = Math.max(0, dh - r.h) * 0.25 * easeInOut(prog(lt, 1.6, Math.max(2, s.dur - 2.5)));
+        ctx.drawImage(el, r.x, r.y - scroll, r.w, dh); ctx.restore();
+        brackets(ctx, r.x - 14 * u, r.y - 14 * u, r.w + 28 * u, r.h + 28 * u, 50 * u, 5 * u, COLORS.truth, prog(lt, 1.0, 0.6));
+        const site = p.truthSite || (links[0] ? domainOf(links[0]) : '');
+        if (site) { ctx.font = `700 ${24 * u}px ${BRAND.mono}`; const tw = ctx.measureText(site).width + 36 * u; ctx.fillStyle = COLORS.truth; roundRect(ctx, r.x + r.w - tw - 16 * u, r.y + r.h - 56 * u, tw, 42 * u, 8 * u); ctx.fill(); ctx.fillStyle = '#06101D'; ctx.direction = 'ltr'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(site, r.x + r.w - 16 * u - tw / 2, r.y + r.h - 35 * u); }
+        ctx.restore();
+      }
+      qrRow(links, wide ? { x: W * 0.5, w: W * 0.5 - pad, y: H - pad * 1.7 - qS - 46 * u } : { x: pad, w: W - pad * 2, y: qY }, qS, COLORS.truth, i => domainOf(links[i]), lt, 1.4);
+    }
+    function qrRow(links, area, S, color, labelOf, lt, t0) {
+      const { u } = L(), n = links.length; if (!n) return;
+      const gap = 40 * u, total = n * S + (n - 1) * gap, k = Math.min(1, area.w / total), s2 = S * k, g2 = gap * k;
+      let x = area.x + area.w - (area.w - (n * s2 + (n - 1) * g2)) / 2 - s2;
+      links.forEach((url, i) => {
+        const a = easeOut(prog(lt, t0 + i * 0.15, 0.4)); if (a <= 0) { x -= s2 + g2; return; }
+        ctx.save(); ctx.globalAlpha *= a;
+        ctx.save(); ctx.shadowColor = 'rgba(0,0,0,0.45)'; ctx.shadowBlur = 16 * u; if (global.DahdQR) DahdQR.draw(ctx, cleanUrl(url), x, area.y, s2, { radius: 10 * u, quiet: 2, dark: '#06101D' }); ctx.restore();
+        brackets(ctx, x - 8 * u, area.y - 8 * u, s2 + 16 * u, s2 + 16 * u, 22 * u, 4 * u, color, 1);
+        const lab = labelOf(i); ctx.font = `700 ${Math.max(16, 22 * k) * u}px ${BRAND.mono}`; ctx.direction = RTL_RE.test(lab) ? 'rtl' : 'ltr'; ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.fillStyle = BRAND.muted;
+        let l2 = lab; while (l2.length > 4 && ctx.measureText(l2).width > s2 + g2 * 0.8) l2 = l2.slice(0, -2); if (l2 !== lab) l2 += '…';
+        ctx.fillText(l2, x + s2 / 2, area.y + s2 + 16 * u);
+        ctx.restore(); x -= s2 + g2;
+      });
+    }
+    function postBadge(r, lt, t0) {           // a small verdict stamp landing on a post card's corner
+      const { u } = L(), v = vd(), pIn = prog(lt, t0, 0.4); if (pIn <= 0) return;
+      const sc = lerp(0.9, 0.42, easeBack(pIn));
+      ctx.save(); ctx.font = `700 ${78 * u}px ${BRAND.head}`; const bw = (ctx.measureText(v.ar).width + 158 * u) * 0.42, bh = 132 * u * 0.42; ctx.restore();
+      verdictBadge(r.x + 24 * u + bw / 2, r.y + r.h - 24 * u - bh / 2, sc, Math.min(1, pIn * 3));
+    }
+    function drawMC(s, t) {
+      const { W, H, u, pad, wide } = L(), p = params, lt = t - s.start, posts = postsList(), n = posts.length, links = postLinks(), v = vd();
+      const xR = W - pad, top = 200 * u;
+      chip(p.misleadLabel || 'التضليل', 'warn', COLORS.mislead, xR, top, easeOut(prog(lt, 0.1, 0.4)));
+      const mh = String(p.misleadText || '').trim() ? paragraph(p.misleadText, BRAND.body, wide ? 38 : 42, 26, xR, top + 86 * u, wide ? W * 0.42 : W - pad * 2, wide ? H * 0.4 : H * 0.17, BRAND.text, 0.3, lt, 1.45) : 0;
+      const seq = p.claimsLayout === 'sequence';
+      const qS = 118 * u, qrY = H - pad * 1.6 - qS - 40 * u;
+      const area = wide ? { x: W * 0.48, y: 150 * u, w: W * 0.52 - pad, h: H - 150 * u - pad * 1.4 } : { x: pad, y: top + 86 * u + mh + 40 * u, w: W - pad * 2, h: (seq ? qrY - 40 * u : qrY - 30 * u) - (top + 86 * u + mh + 40 * u) };
+      if (!n) { ctx.font = `700 ${34 * u}px ${BRAND.body}`; ctx.fillStyle = BRAND.muted; ctx.textAlign = 'center'; ctx.direction = 'rtl'; ctx.fillText('أضف روابط المنشورات المضللة', area.x + area.w / 2, area.y + area.h / 2); return; }
+      if (seq) {
+        const { k, local, d } = seqIndex(lt), po = posts[k], m = mediaFor('post' + k);
+        const inA = easeOut(prog(local, 0, 0.45)), outA = k < n - 1 ? 1 - easeIn(prog(local, d - 0.35, 0.35)) : 1;
+        ctx.save(); ctx.globalAlpha *= Math.min(inA, outA); ctx.translate((1 - inA) * -60 * u + (1 - outA) * 60 * u, 0);
+        const res = withPost(po, () => postCard(area, m && m.el, true));
+        brackets(ctx, res.r.x - 14 * u, res.r.y - 14 * u, res.r.w + 28 * u, res.r.h + 28 * u, 50 * u, 5 * u, COLORS.mislead, prog(local, 0.1, 0.5));
+        postBadge(res.r, local, 0.9);
+        ctx.restore();
+        // counter + this post's QR
+        ctx.save(); ctx.font = `700 ${26 * u}px ${BRAND.mono}`; ctx.direction = 'ltr'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillStyle = BRAND.muted; ctx.fillText(`${k + 1}/${n}`, pad, top + 31 * u); ctx.restore();
+        if (po.url) qrBlock(po.url, wide ? W - pad : W - pad, wide ? H - pad * 1.6 - qS : qrY + 20 * u, qS, COLORS.mislead, 'منشور ' + v.ar, easeOut(prog(local, 0.6, 0.4)), wide ? W * 0.45 : W - pad * 2);
+        return;
+      }
+      // grid: every post in one frame
+      const cols = wide ? (n > 2 ? 2 : n) : (n > 2 ? 2 : 1), rows = Math.ceil(n / cols), g = 26 * u;
+      const cw = (area.w - g * (cols - 1)) / cols, rh = (area.h - g * (rows - 1)) / rows;
+      posts.forEach((po, i) => {
+        const r0 = Math.floor(i / cols), c0 = i % cols, inRow = Math.min(cols, n - r0 * cols);
+        const off = (cols - inRow) * (cw + g) / 2;
+        const box = { x: area.x + area.w - (c0 + 1) * cw - c0 * g - off, y: area.y + r0 * (rh + g), w: cw, h: rh };
+        const a = easeOut(prog(lt, 0.5 + i * 0.3, 0.45)); if (a <= 0) return;
+        ctx.save(); ctx.globalAlpha *= a; ctx.translate(0, (1 - a) * 40 * u);
+        const m = mediaFor('post' + i), res = withPost(po, () => postCard(box, m && m.el, true));
+        brackets(ctx, res.r.x - 10 * u, res.r.y - 10 * u, res.r.w + 20 * u, res.r.h + 20 * u, 34 * u, 4 * u, COLORS.mislead, prog(lt, 0.6 + i * 0.3, 0.5));
+        postBadge(res.r, lt, 1.4 + i * 0.3);
+        ctx.restore();
+      });
+      qrRow(links, wide ? { x: W * 0.48, w: W * 0.52 - pad, y: H - pad - qS } : { x: pad, w: W - pad * 2, y: qrY + 10 * u }, qS, COLORS.mislead, i => (posts[i] && posts[i].handle ? '@' + posts[i].handle : 'منشور ' + (i + 1)), lt, 1.6 + n * 0.3);
+    }
     function chamfer(c, x, y, w, h, k) { c.beginPath(); c.moveTo(x, y); c.lineTo(x + w - k, y); c.lineTo(x + w, y + k); c.lineTo(x + w, y + h); c.lineTo(x + k, y + h); c.lineTo(x, y + h - k); c.closePath(); }
     function markShape(c, x, y, w, h, col) { const P = [[691.256, 719.925], [915.935, 617.106], [904.957, 762.823], [683.791, 859.863]]; c.beginPath(); P.forEach(([px, py], i) => { const X = x + (px - 683.791) / 232.144 * w, Y = y + (py - 617.106) / 242.757 * h; i ? c.lineTo(X, Y) : c.moveTo(X, Y); }); c.closePath(); c.fillStyle = col; c.fill(); }
     function drawNews(s, t) {
@@ -1241,6 +1532,7 @@
     }
     let avatarImg = null, avatarSrc = '';
     function avatar() {
+      if (params.videoKind === 'multi') return dataImg(params.postAvatar || '');
       const src = params.postAvatar || '';
       if (src !== avatarSrc) {
         avatarSrc = src; avatarImg = null;
@@ -1767,6 +2059,11 @@
         if (s.id === 'intro') drawIntro(s, t);
         else if (s.id === 'claim') drawClaim(s, t);
         else if (s.id === 'news') drawNews(s, t);
+        else if (s.id === 'clip') drawClip(s, t);
+        else if (s.id === 'mq') drawMQ(s, t);
+        else if (s.id === 'mv') drawMV(s, t);
+        else if (s.id === 'mt') drawMT(s, t);
+        else if (s.id === 'mc') drawMC(s, t);
         else if (s.id === 'truth') drawTruth(s, t);
         else if (s.id === 'mislead') drawMislead(s, t);
         else if (s.id === 'question') drawQuestion(s, t);
@@ -1804,6 +2101,7 @@
       frames: () => (FORMATS[params.format] || FORMATS.vertical).video ? timeline().frames : slideCount(),
       slides: () => params.design === 'carousel' ? carouselSlides() : [params.design],
       fps: fpsN,
+      audioPlan() { return audioPlan(); },
       setMedia(slot, el, kind) { media[slot] = el ? { el, kind: kind || (el.tagName === 'VIDEO' ? 'video' : 'image') } : null; if (!playing) render(frame); emit('change', params); },
       getMedia: slot => media[slot],
       setFrameOverride(slot, cv) { if (cv) mediaOverride[slot] = cv; else delete mediaOverride[slot]; },
@@ -1833,6 +2131,11 @@
     const urlRe = /(https?:\/\/[^\s)（）]+)/i;
     const out = {}; let section = 'title'; const buf = { title: [], truth: [], mislead: [] }, urls = { truth: [], mislead: [], title: [] };
     lines.forEach(l => {
+      if (/^(المهمة|المهمه)(\s+هي)?\s*[:：]?\s*$/.test(l)) return;
+      const cl = l.match(/^(التصنيف|الحكم|التقييم)\s*[:：]\s*(.+)$/);
+      if (cl) { const k = Object.keys(VERDICTS).find(k => VERDICTS[k].ar === cl[2].trim()); if (k) out.verdict = k; return; }
+      if (/^روابط\s+(الحقيقة|الحقيقه)\s*[:：]?\s*$/.test(l)) { section = 'truth'; return; }
+      if (/^روابط\s+(التضليل|الادعاء|الإدعاء|المضلل)\s*[:：]?\s*$/.test(l)) { section = 'mislead'; return; }
       const m = l.match(/^(الحقيقة|الحقيقه|حقيقة)\s*[:：]?\s*(.*)$/);
       const n = l.match(/^(مضلل|المضلل|التضليل|الادعاء المضلل|زائف|مفبرك)\s*[:：]?\s*(.*)$/);
       if (m) { section = 'truth'; if (m[2]) buf.truth.push(m[2]); return; }
@@ -1845,6 +2148,8 @@
     if (buf.truth.length) out.truthText = buf.truth.join(' ');
     if (buf.mislead.length) out.misleadText = buf.mislead.join(' ');
     if (urls.truth[0]) out.truthUrl = urls.truth[0];
+    if (urls.truth.length) out.truthLinks = urls.truth.join('\n');
+    if (urls.mislead.length) out.misleadLinks = urls.mislead.join('\n');
     if (urls.mislead[0]) out.misleadUrl = urls.mislead[0];
     if (!out.truthUrl && urls.title[0]) out.truthUrl = urls.title[0];
     return out;
